@@ -1,6 +1,8 @@
 package com.seuapp.videoeditor
 
 import android.net.Uri
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.border
@@ -72,6 +74,10 @@ fun EditorMainScreen() {
 
     val clips = remember { mutableStateListOf<ClipItem>() }
 
+    val past = remember { mutableStateListOf<List<ClipItem>>() }
+    val future = remember { mutableStateListOf<List<ClipItem>>() }
+    fun snapshot() { past.add(clips.toList()); future.clear() }
+
     // Mantém os vídeos principais encostados um no outro.
     fun ripple() {
         var t = 0L
@@ -100,6 +106,7 @@ fun EditorMainScreen() {
                 statusMessage = "Não foi possível ler essa mídia"
                 return@let
             }
+            snapshot()
             val newId = UUID.randomUUID().toString()
             clips.add(
                 ClipItem(
@@ -119,19 +126,37 @@ fun EditorMainScreen() {
 
     var playing by remember { mutableStateOf(false) }
     var followMs by remember { mutableStateOf<Long?>(null) }
-    var pendingTransition by remember { mutableStateOf(TransitionType.CROSS_DISSOLVE) }
+    var pendingTransition by remember { mutableStateOf<TransitionType?>(TransitionType.CROSS_DISSOLVE) }
+    var applyAll by remember { mutableStateOf(false) }
+    var showRatio by remember { mutableStateOf(false) }
     val videos = clips.filter { it.layerType == LayerType.MAIN_VIDEO }
     val totalMs = videos.sumOf { it.durationMs }
     fun time(ms: Long) = "%02d:%02d".format(ms / 60000, ms / 1000 % 60)
 
+    fun restore(from: MutableList<List<ClipItem>>, to: MutableList<List<ClipItem>>) {
+        if (from.isEmpty()) return
+        playing = false
+        to.add(clips.toList())
+        clips.clear()
+        clips.addAll(from.removeAt(from.lastIndex))
+    }
+
+    // Clipe selecionado ou, sem seleção, o vídeo sob a linha.
+    fun aimed(): ClipItem? = clips.find { it.id == selectedClipId }
+        ?: clips.filter { it.layerType == LayerType.MAIN_VIDEO }.let { main ->
+            main.find { currentTimeMs >= it.startTimeMs && currentTimeMs < it.startTimeMs + it.durationMs }
+                ?: main.lastOrNull()
+        }
+
     fun split() {
-        val index = clips.indexOfFirst { it.id == selectedClipId }
-        val target = clips.getOrNull(index)
+        val target = aimed()
+        val index = if (target == null) -1 else clips.indexOf(target)
         val offset = currentTimeMs - (target?.startTimeMs ?: 0L)
         if (target == null || offset < 300 || offset > target.durationMs - 300) {
             statusMessage = "Selecione um clipe e posicione a linha dentro dele"
             return
         }
+        snapshot()
         clips[index] = target.copy(durationMs = offset)
         clips.add(index + 1, target.copy(
             id = UUID.randomUUID().toString(), entryTransition = null,
@@ -143,11 +168,12 @@ fun EditorMainScreen() {
     }
 
     fun extractAudio() {
-        val selected = clips.find { it.id == selectedClipId }
+        val selected = aimed()
         if (selected == null || selected.layerType != LayerType.MAIN_VIDEO || selected.volume == 0f) {
             statusMessage = "Selecione um vídeo com áudio"
             return
         }
+        snapshot()
         clips[clips.indexOf(selected)] = selected.copy(volume = 0f)
         clips.add(ClipItem(
             id = UUID.randomUUID().toString(), title = "Áudio Extraído", uri = selected.uri,
@@ -158,12 +184,14 @@ fun EditorMainScreen() {
     }
 
     fun delete() {
-        if (clips.removeAll { it.id == selectedClipId }) {
-            playing = false
-            selectedClipId = null
-            ripple()
-            statusMessage = "Clipe excluído"
-        } else statusMessage = "Selecione um clipe"
+        val target = aimed()
+        if (target == null) { statusMessage = "Nada para excluir"; return }
+        snapshot()
+        playing = false
+        clips.remove(target)
+        selectedClipId = null
+        ripple()
+        statusMessage = "Clipe excluído"
     }
 
     fun export(res: ExportResolution, audioOnly: Boolean) {
@@ -205,26 +233,15 @@ fun EditorMainScreen() {
             }
         }
 
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-            AspectRatio.entries.take(4).forEach { ratio ->
-                FilterChip(
-                    selected = ratio == selectedRatio,
-                    onClick = { selectedRatio = ratio },
-                    label = { Text(ratio.label) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = VibrantOrange, selectedLabelColor = DarkBackground,
-                        labelColor = MutedGray
-                    )
-                )
-            }
-        }
-
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("${time(currentTimeMs)} / ${time(totalMs)}", color = MutedGray, fontSize = 13.sp, modifier = Modifier.weight(1f))
             IconButton(onClick = { if (videos.isNotEmpty()) playing = !playing }) {
                 Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Reproduzir ou pausar", tint = PureWhite)
             }
-            Spacer(Modifier.weight(1f))
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End) {
+                IconButton(onClick = { restore(past, future) }, enabled = past.isNotEmpty()) { Icon(Icons.Default.Undo, "Desfazer") }
+                IconButton(onClick = { restore(future, past) }, enabled = future.isNotEmpty()) { Icon(Icons.Default.Redo, "Refazer") }
+            }
         }
         Text(statusMessage, color = VibrantOrange, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp))
 
@@ -242,38 +259,59 @@ fun EditorMainScreen() {
             selectedClipId = selectedClipId,
             followMs = if (playing) followMs else null,
             onSelectClip = { selectedClipId = it },
-            onPositionChangeMs = { currentTimeMs = it }
+            onPositionChangeMs = { currentTimeMs = it },
+            onAddVideo = { playing = false; mediaPicker.launch(arrayOf("video/*")) },
+            onAddAudio = { playing = false; mediaPicker.launch(arrayOf("audio/*")) },
+            onAddText = { showFontsDialog = true }
         )
 
-        Row(Modifier.fillMaxWidth().background(DarkSurface).padding(vertical = 6.dp)) {
-            Tool("Mídia", Icons.Default.Add) { playing = false; mediaPicker.launch(arrayOf("video/*", "audio/*")) }
+        Row(Modifier.fillMaxWidth().background(DarkSurface).horizontalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
             Tool("Dividir", Icons.Default.ContentCut) { split() }
+            Tool("Áudio", Icons.Default.MusicNote) { playing = false; mediaPicker.launch(arrayOf("audio/*")) }
             Tool("Texto", Icons.Default.TextFields) { showFontsDialog = true }
             Tool("Transição", Icons.Default.SwapHoriz) { showTransitionsDialog = true }
-            Tool("Áudio", Icons.Default.MusicNote) { extractAudio() }
+            Tool("Extrair", Icons.Default.GraphicEq) { extractAudio() }
+            Tool("Proporção", Icons.Default.Crop) { showRatio = true }
             Tool("Excluir", Icons.Default.Delete) { delete() }
         }
     }
 
+    if (showRatio) Sheet("Proporção", { showRatio = false }) {
+        AspectRatio.entries.forEach { r ->
+            SheetRow(r.label, if (r == selectedRatio) "Atual" else "") { selectedRatio = r; showRatio = false }
+        }
+    }
+
     if (showTransitionsDialog) Sheet("Transição de entrada", { showTransitionsDialog = false }) {
-        LazyVerticalGrid(GridCells.Fixed(3), Modifier.height(340.dp),
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(applyAll, { applyAll = it })
+            Text("Aplicar a tudo", color = PureWhite)
+        }
+        LazyVerticalGrid(GridCells.Fixed(4), Modifier.height(300.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(TransitionType.entries) { t ->
+            items(listOf<TransitionType?>(null) + TransitionType.entries) { t ->
                 Box(
                     Modifier.height(72.dp).background(DarkSurfaceVariant, RoundedCornerShape(12.dp))
                         .border(2.dp, if (t == pendingTransition) VibrantOrange else DarkSurfaceVariant, RoundedCornerShape(12.dp))
                         .clickable { pendingTransition = t }.padding(6.dp),
                     contentAlignment = Alignment.Center
-                ) { Text(t.displayName, color = PureWhite, fontSize = 12.sp, textAlign = TextAlign.Center) }
+                ) { Text(t?.displayName ?: "Nenhuma", color = PureWhite, fontSize = 12.sp, textAlign = TextAlign.Center) }
             }
         }
         Button(modifier = Modifier.fillMaxWidth(), onClick = {
-            val i = clips.indexOfFirst { it.id == selectedClipId && it.layerType == LayerType.MAIN_VIDEO }
-            if (i >= 0) {
-                clips[i] = clips[i].copy(entryTransition = TransitionConfig(pendingTransition))
-                statusMessage = "Transição: ${pendingTransition.displayName}"
-            } else statusMessage = "Selecione um clipe de vídeo"
+            val target = aimed()?.takeIf { it.layerType == LayerType.MAIN_VIDEO }
+            if (target == null && !applyAll) statusMessage = "Adicione um vídeo primeiro"
+            else {
+                snapshot()
+                val config = pendingTransition?.let { TransitionConfig(it) }
+                clips.indices.forEach { i ->
+                    val c = clips[i]
+                    if (c.layerType == LayerType.MAIN_VIDEO && (applyAll || c.id == target?.id))
+                        clips[i] = c.copy(entryTransition = config)
+                }
+                statusMessage = "Transição: ${pendingTransition?.displayName ?: "nenhuma"}"
+            }
             showTransitionsDialog = false
         }) { Text("Aplicar", color = DarkBackground, fontWeight = FontWeight.Bold) }
     }
@@ -283,6 +321,7 @@ fun EditorMainScreen() {
             items(DefaultGoogleFonts.top15Fonts) { font ->
                 SheetRow(font, "") {
                     val id = UUID.randomUUID().toString()
+                    snapshot()
                     clips.add(ClipItem(
                         id = id, title = "Texto ($font)", uri = "", layerType = LayerType.TEXT,
                         startTimeMs = currentTimeMs, durationMs = 3000L,
@@ -306,7 +345,7 @@ fun EditorMainScreen() {
 @Composable
 private fun RowScope.Tool(label: String, icon: ImageVector, onClick: () -> Unit) {
     Column(
-        Modifier.weight(1f).height(56.dp).clickable(onClick = onClick),
+        Modifier.width(76.dp).height(56.dp).clickable(onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
     ) {
         Icon(icon, null, tint = PureWhite)
