@@ -28,6 +28,7 @@ import com.seuapp.videoeditor.ui.theme.*
 fun CapCutStyleTimeline(
     clips: List<ClipItem>,
     selectedClipId: String?,
+    followMs: Long?,
     onSelectClip: (String) -> Unit,
     onPositionChangeMs: (Long) -> Unit
 ) {
@@ -41,6 +42,10 @@ fun CapCutStyleTimeline(
         pxPerSecond = (pxPerSecond * zoomChange).coerceIn(20f, 300f)
     }
 
+    LaunchedEffect(followMs) {
+        followMs?.let { scrollState.scrollTo((it / 1000f * pxPerSecond * density).toInt()) }
+    }
+
     LaunchedEffect(scrollState.value, pxPerSecond) {
         val currentMs = ((scrollState.value / density / pxPerSecond) * 1000).toLong()
         onPositionChangeMs(currentMs)
@@ -51,7 +56,7 @@ fun CapCutStyleTimeline(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(240.dp)
+            .height(170.dp)
             .background(DarkBackground)
             .transformable(state = zoomState)
     ) {
@@ -78,15 +83,6 @@ fun CapCutStyleTimeline(
                 totalWidth = endDp,
                 selectedClipId = selectedClipId,
                 trackColor = DarkSurface,
-                onSelectClip = onSelectClip
-            )
-
-            TimelineTrackRow(
-                clips = clips.filter { it.layerType == LayerType.BACKGROUND },
-                pxPerSecond = pxPerSecond,
-                totalWidth = endDp,
-                selectedClipId = selectedClipId,
-                trackColor = DarkSurfaceVariant,
                 onSelectClip = onSelectClip
             )
 

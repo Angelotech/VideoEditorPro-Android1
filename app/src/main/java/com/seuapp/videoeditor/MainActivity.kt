@@ -1,6 +1,16 @@
 package com.seuapp.videoeditor
 
 import android.net.Uri
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.border
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextAlign
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -35,6 +45,8 @@ import com.seuapp.videoeditor.ui.editor.PreviewPlayer
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        enableEdgeToEdge(bars, bars)
         setContent {
             VideoEditorTheme {
                 EditorMainScreen()
@@ -105,284 +117,222 @@ fun EditorMainScreen() {
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(DarkBackground)
-    ) {
+    var playing by remember { mutableStateOf(false) }
+    var followMs by remember { mutableStateOf<Long?>(null) }
+    var pendingTransition by remember { mutableStateOf(TransitionType.CROSS_DISSOLVE) }
+    val videos = clips.filter { it.layerType == LayerType.MAIN_VIDEO }
+    val totalMs = videos.sumOf { it.durationMs }
+    fun time(ms: Long) = "%02d:%02d".format(ms / 60000, ms / 1000 % 60)
+
+    fun split() {
+        val index = clips.indexOfFirst { it.id == selectedClipId }
+        val target = clips.getOrNull(index)
+        val offset = currentTimeMs - (target?.startTimeMs ?: 0L)
+        if (target == null || offset < 300 || offset > target.durationMs - 300) {
+            statusMessage = "Selecione um clipe e posicione a linha dentro dele"
+            return
+        }
+        clips[index] = target.copy(durationMs = offset)
+        clips.add(index + 1, target.copy(
+            id = UUID.randomUUID().toString(), entryTransition = null,
+            startTimeMs = target.startTimeMs + offset,
+            trimStartMs = target.trimStartMs + offset,
+            durationMs = target.durationMs - offset
+        ))
+        statusMessage = "Clipe dividido"
+    }
+
+    fun extractAudio() {
+        val selected = clips.find { it.id == selectedClipId }
+        if (selected == null || selected.layerType != LayerType.MAIN_VIDEO || selected.volume == 0f) {
+            statusMessage = "Selecione um vídeo com áudio"
+            return
+        }
+        clips[clips.indexOf(selected)] = selected.copy(volume = 0f)
+        clips.add(ClipItem(
+            id = UUID.randomUUID().toString(), title = "Áudio Extraído", uri = selected.uri,
+            layerType = LayerType.AUDIO, startTimeMs = selected.startTimeMs,
+            durationMs = selected.durationMs, trimStartMs = selected.trimStartMs
+        ))
+        statusMessage = "Áudio extraído"
+    }
+
+    fun delete() {
+        if (clips.removeAll { it.id == selectedClipId }) {
+            playing = false
+            selectedClipId = null
+            ripple()
+            statusMessage = "Clipe excluído"
+        } else statusMessage = "Selecione um clipe"
+    }
+
+    fun export(res: ExportResolution, audioOnly: Boolean) {
+        showExportDialog = false
+        playing = false
+        statusMessage = "Exportando..."
+        exportManager.exportProject(
+            clips = clips.toList(), aspectRatio = selectedRatio, resolution = res, audioOnly = audioOnly,
+            onComplete = { statusMessage = it }, onError = { statusMessage = it }
+        )
+    }
+
+    Column(Modifier.fillMaxSize().background(DarkBackground).safeDrawingPadding()) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                AspectRatio.entries.take(4).forEach { ratio ->
-                    val active = ratio == selectedRatio
-                    FilterChip(
-                        selected = active,
-                        onClick = { selectedRatio = ratio },
-                        label = { Text(ratio.label, fontSize = 11.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = VibrantOrange,
-                            selectedLabelColor = PureWhite,
-                            containerColor = DarkSurface,
-                            labelColor = MutedGray
-                        )
-                    )
-                }
-            }
-
-            Button(
-                onClick = { showExportDialog = true },
-                colors = ButtonDefaults.buttonColors(containerColor = VibrantOrange),
-                shape = RoundedCornerShape(8.dp)
-            ) {
-                Text("Exportar", color = PureWhite, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-            }
+            Text("Meu projeto", color = PureWhite, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Button(onClick = { showExportDialog = true }) { Text("Exportar", color = DarkBackground, fontWeight = FontWeight.Bold) }
         }
 
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(12.dp),
-            contentAlignment = Alignment.Center
-        ) {
+        Box(Modifier.weight(1f).fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
             Box(
-                modifier = Modifier
-                    .aspectRatio(selectedRatio.ratio)
-                    .fillMaxHeight()
-                    .background(Color.Black, RoundedCornerShape(8.dp)),
+                Modifier.aspectRatio(selectedRatio.ratio, matchHeightConstraintsFirst = selectedRatio.ratio < 1f)
+                    .background(Color.Black, RoundedCornerShape(12.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                val videos = clips.filter { it.layerType == LayerType.MAIN_VIDEO }
-                if (videos.isEmpty()) {
-                    Text("Toque em + Mídia", color = PureWhite)
-                } else {
-                    PreviewPlayer(
-                        videos,
-                        clips.filter { it.layerType == LayerType.AUDIO && it.uri.isNotBlank() },
-                        clips.filter { it.layerType == LayerType.TEXT },
-                        currentTimeMs, Modifier.fillMaxSize()
-                    )
-                }
+                if (videos.isEmpty()) Text("Toque em Mídia", color = PureWhite)
+                else PreviewPlayer(
+                    videos,
+                    clips.filter { it.layerType == LayerType.AUDIO && it.uri.isNotBlank() },
+                    clips.filter { it.layerType == LayerType.TEXT },
+                    currentTimeMs, playing,
+                    onPlayback = { followMs = it },
+                    onEnded = { playing = false },
+                    modifier = Modifier.fillMaxSize()
+                )
             }
         }
-        Text(
-            text = "${"%.1f".format(currentTimeMs / 1000.0)}s • $statusMessage",
-            color = VibrantOrange, fontSize = 11.sp,
-            modifier = Modifier.padding(horizontal = 12.dp)
-        )
+
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+            AspectRatio.entries.take(4).forEach { ratio ->
+                FilterChip(
+                    selected = ratio == selectedRatio,
+                    onClick = { selectedRatio = ratio },
+                    label = { Text(ratio.label) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = VibrantOrange, selectedLabelColor = DarkBackground,
+                        labelColor = MutedGray
+                    )
+                )
+            }
+        }
+
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("${time(currentTimeMs)} / ${time(totalMs)}", color = MutedGray, fontSize = 13.sp, modifier = Modifier.weight(1f))
+            IconButton(onClick = { if (videos.isNotEmpty()) playing = !playing }) {
+                Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Reproduzir ou pausar", tint = PureWhite)
+            }
+            Spacer(Modifier.weight(1f))
+        }
+        Text(statusMessage, color = VibrantOrange, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp))
 
         clips.find { it.id == selectedClipId && it.layerType == LayerType.TEXT }?.let { selected ->
             OutlinedTextField(
                 value = selected.textContent.orEmpty(),
                 onValueChange = { clips[clips.indexOf(selected)] = selected.copy(textContent = it) },
                 label = { Text("Texto") },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
             )
         }
 
         CapCutStyleTimeline(
             clips = clips,
             selectedClipId = selectedClipId,
+            followMs = if (playing) followMs else null,
             onSelectClip = { selectedClipId = it },
             onPositionChangeMs = { currentTimeMs = it }
         )
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(DarkSurface)
-                .padding(vertical = 10.dp, horizontal = 4.dp),
-            horizontalArrangement = Arrangement.SpaceAround
+        Row(Modifier.fillMaxWidth().background(DarkSurface).padding(vertical = 6.dp)) {
+            Tool("Mídia", Icons.Default.Add) { playing = false; mediaPicker.launch(arrayOf("video/*", "audio/*")) }
+            Tool("Dividir", Icons.Default.ContentCut) { split() }
+            Tool("Texto", Icons.Default.TextFields) { showFontsDialog = true }
+            Tool("Transição", Icons.Default.SwapHoriz) { showTransitionsDialog = true }
+            Tool("Áudio", Icons.Default.MusicNote) { extractAudio() }
+            Tool("Excluir", Icons.Default.Delete) { delete() }
+        }
+    }
+
+    if (showTransitionsDialog) Sheet("Transição de entrada", { showTransitionsDialog = false }) {
+        LazyVerticalGrid(GridCells.Fixed(3), Modifier.height(340.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            TextButton(onClick = { mediaPicker.launch(arrayOf("video/*", "audio/*")) }) {
-                Text("+ Mídia", color = VibrantOrange, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            items(TransitionType.entries) { t ->
+                Box(
+                    Modifier.height(72.dp).background(DarkSurfaceVariant, RoundedCornerShape(12.dp))
+                        .border(2.dp, if (t == pendingTransition) VibrantOrange else DarkSurfaceVariant, RoundedCornerShape(12.dp))
+                        .clickable { pendingTransition = t }.padding(6.dp),
+                    contentAlignment = Alignment.Center
+                ) { Text(t.displayName, color = PureWhite, fontSize = 12.sp, textAlign = TextAlign.Center) }
             }
-            TextButton(onClick = {
-                val index = clips.indexOfFirst { it.id == selectedClipId }
-                val target = clips.getOrNull(index)
-                val offset = currentTimeMs - (target?.startTimeMs ?: 0L)
-                if (target != null && offset >= 300 && offset <= target.durationMs - 300) {
-                    clips[index] = target.copy(durationMs = offset)
-                    clips.add(
-                        index + 1,
-                        target.copy(
-                            id = UUID.randomUUID().toString(),
-                            entryTransition = null,
-                            startTimeMs = target.startTimeMs + offset,
-                            trimStartMs = target.trimStartMs + offset,
-                            durationMs = target.durationMs - offset
-                        )
-                    )
-                    statusMessage = "Clipe dividido"
-                } else {
-                    statusMessage = "Selecione um clipe e posicione a linha dentro dele"
+        }
+        Button(modifier = Modifier.fillMaxWidth(), onClick = {
+            val i = clips.indexOfFirst { it.id == selectedClipId && it.layerType == LayerType.MAIN_VIDEO }
+            if (i >= 0) {
+                clips[i] = clips[i].copy(entryTransition = TransitionConfig(pendingTransition))
+                statusMessage = "Transição: ${pendingTransition.displayName}"
+            } else statusMessage = "Selecione um clipe de vídeo"
+            showTransitionsDialog = false
+        }) { Text("Aplicar", color = DarkBackground, fontWeight = FontWeight.Bold) }
+    }
+
+    if (showFontsDialog) Sheet("Escolha a fonte", { showFontsDialog = false }) {
+        LazyColumn(Modifier.height(360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(DefaultGoogleFonts.top15Fonts) { font ->
+                SheetRow(font, "") {
+                    val id = UUID.randomUUID().toString()
+                    clips.add(ClipItem(
+                        id = id, title = "Texto ($font)", uri = "", layerType = LayerType.TEXT,
+                        startTimeMs = currentTimeMs, durationMs = 3000L,
+                        textContent = "Novo Texto", fontFamilyName = font
+                    ))
+                    selectedClipId = id
+                    showFontsDialog = false
                 }
-            }) {
-                Text("Dividir", color = PureWhite, fontSize = 11.sp)
-            }
-            TextButton(onClick = { showFontsDialog = true }) {
-                Text("Texto", color = PureWhite, fontSize = 11.sp)
-            }
-            TextButton(onClick = { showTransitionsDialog = true }) {
-                Text("Transição", color = PureWhite, fontSize = 11.sp)
-            }
-            TextButton(onClick = {
-                val selected = clips.find { it.id == selectedClipId }
-                if (selected != null && selected.layerType == LayerType.MAIN_VIDEO && selected.volume > 0f) {
-                    clips[clips.indexOf(selected)] = selected.copy(volume = 0f)
-                    clips.add(
-                        ClipItem(
-                            id = UUID.randomUUID().toString(),
-                            title = "Áudio Extraído",
-                            uri = selected.uri,
-                            layerType = LayerType.AUDIO,
-                            startTimeMs = selected.startTimeMs,
-                            durationMs = selected.durationMs,
-                            trimStartMs = selected.trimStartMs
-                        )
-                    )
-                    statusMessage = "Áudio extraído para trilha"
-                }
-            }) {
-                Text("Extrair Áudio", color = PureWhite, fontSize = 11.sp)
             }
         }
     }
 
-    if (showTransitionsDialog) {
-        AlertDialog(
-            onDismissRequest = { showTransitionsDialog = false },
-            containerColor = DarkSurface,
-            title = { Text("15 Transições Estilo Premiere", color = PureWhite) },
-            text = {
-                LazyColumn(modifier = Modifier.height(280.dp)) {
-                    items(TransitionType.entries) { transition ->
-                        Text(
-                            text = transition.displayName,
-                            color = PureWhite,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    val idx = clips.indexOfFirst { it.id == selectedClipId }
-                                    if (idx != -1) {
-                                        clips[idx] = clips[idx].copy(
-                                            entryTransition = TransitionConfig(transition)
-                                        )
-                                        statusMessage = "Transição na entrada do clipe: ${transition.displayName}"
-                                    }
-                                    showTransitionsDialog = false
-                                }
-                                .padding(vertical = 10.dp)
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showTransitionsDialog = false }) {
-                    Text("Fechar", color = VibrantOrange)
-                }
-            }
-        )
+    if (showExportDialog) Sheet("Exportar vídeo", { showExportDialog = false }) {
+        SheetRow("720p", "Arquivo menor") { export(ExportResolution.HD_720P, false) }
+        SheetRow("1080p", "Recomendado") { export(ExportResolution.FHD_1080P, false) }
+        SheetRow("4K", "Máxima qualidade") { export(ExportResolution.UHD_4K, false) }
+        SheetRow("Somente áudio", "M4A") { export(ExportResolution.HD_720P, true) }
     }
+}
 
-    if (showFontsDialog) {
-        AlertDialog(
-            onDismissRequest = { showFontsDialog = false },
-            containerColor = DarkSurface,
-            title = { Text("15 Fontes Google Fonts", color = PureWhite) },
-            text = {
-                LazyColumn(modifier = Modifier.height(280.dp)) {
-                    items(DefaultGoogleFonts.top15Fonts) { font ->
-                        Text(
-                            text = font,
-                            color = PureWhite,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    clips.add(
-                                        ClipItem(
-                                            id = UUID.randomUUID().toString(),
-                                            title = "Texto ($font)",
-                                            uri = "",
-                                            layerType = LayerType.TEXT,
-                                            startTimeMs = currentTimeMs,
-                                            durationMs = 3000L,
-                                            textContent = "Novo Texto",
-                                            fontFamilyName = font
-                                        )
-                                    )
-                                    selectedClipId = clips.last().id
-                                    statusMessage = "Texto adicionado; edite no campo acima da timeline"
-                                    showFontsDialog = false
-                                }
-                                .padding(vertical = 10.dp)
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showFontsDialog = false }) {
-                    Text("+ Google Fonts", color = VibrantOrange)
-                }
-            }
-        )
+@Composable
+private fun RowScope.Tool(label: String, icon: ImageVector, onClick: () -> Unit) {
+    Column(
+        Modifier.weight(1f).height(56.dp).clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
+    ) {
+        Icon(icon, null, tint = PureWhite)
+        Text(label, color = PureWhite, fontSize = 11.sp, maxLines = 1)
     }
+}
 
-    if (showExportDialog) {
-        AlertDialog(
-            onDismissRequest = { showExportDialog = false },
-            containerColor = DarkSurface,
-            title = { Text("Exportar Projeto", color = PureWhite) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ExportResolution.entries.forEach { res ->
-                        Button(
-                            onClick = {
-                                showExportDialog = false
-                                statusMessage = "Exportando em ${res.label}..."
-                                exportManager.exportProject(
-                                    clips = clips,
-                                    aspectRatio = selectedRatio,
-                                    resolution = res,
-                                    onComplete = { statusMessage = it },
-                                    onError = { err -> statusMessage = err }
-                                )
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = VibrantOrange),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Vídeo ${res.label} (${selectedRatio.label})", color = PureWhite)
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            showExportDialog = false
-                            statusMessage = "Extraindo áudio..."
-                            exportManager.exportProject(
-                                clips = clips,
-                                aspectRatio = selectedRatio,
-                                resolution = ExportResolution.HD_720P,
-                                audioOnly = true,
-                                onComplete = { statusMessage = it },
-                                onError = { err -> statusMessage = err }
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Exportar Somente Áudio", color = PureWhite)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showExportDialog = false }) {
-                    Text("Cancelar", color = MutedGray)
-                }
-            }
-        )
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Sheet(title: String, onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    ModalBottomSheet(onDismissRequest = onClose, containerColor = DarkSurface) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(title, color = PureWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SheetRow(title: String, note: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().height(60.dp).background(DarkSurfaceVariant, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick).padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(title, color = PureWhite, fontWeight = FontWeight.Bold)
+        Text(note, color = MutedGray, fontSize = 13.sp)
     }
 }

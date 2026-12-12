@@ -34,7 +34,8 @@ private fun item(c: ClipItem) = MediaItem.Builder().setUri(Uri.parse(c.uri))
 @Composable
 fun PreviewPlayer(
     videos: List<ClipItem>, audios: List<ClipItem>, texts: List<ClipItem>,
-    currentTimeMs: Long, modifier: Modifier = Modifier
+    currentTimeMs: Long, playing: Boolean,
+    onPlayback: (Long) -> Unit, onEnded: () -> Unit, modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val player = remember { ExoPlayer.Builder(context).build() }
@@ -47,7 +48,14 @@ fun PreviewPlayer(
     DisposableEffect(extra) { onDispose { extra.values.forEach { it.release() } } }
 
     LaunchedEffect(videos) { player.setMediaItems(videos.map(::item)); player.prepare() }
+    LaunchedEffect(playing, videos) {
+        if (playing) {
+            if (player.playbackState == androidx.media3.common.Player.STATE_ENDED) player.seekTo(0, 0L)
+            player.play()
+        } else player.pause()
+    }
     LaunchedEffect(currentTimeMs, videos) {
+        if (playing) return@LaunchedEffect
         val i = videos.indexOfLast { it.startTimeMs <= currentTimeMs }
         if (i >= 0) player.seekTo(i, currentTimeMs - videos[i].startTimeMs)
     }
@@ -56,6 +64,7 @@ fun PreviewPlayer(
             latestVideos.getOrNull(player.currentMediaItemIndex)?.let {
                 position = it.startTimeMs + player.currentPosition
                 player.volume = it.volume
+                if (player.isPlaying) onPlayback(position)
             }
             audios.forEach { a ->
                 val p = extra.getValue(a.id)
@@ -63,6 +72,10 @@ fun PreviewPlayer(
                 if (player.isPlaying && local >= 0 && local < a.durationMs) {
                     if (!p.playWhenReady) { p.seekTo(local); p.play() }
                 } else p.pause()
+            }
+            if (player.playWhenReady && player.playbackState == androidx.media3.common.Player.STATE_ENDED) {
+                player.pause()
+                onEnded()
             }
             delay(50)
         }
@@ -73,6 +86,7 @@ fun PreviewPlayer(
             factory = {
                 PlayerView(it).apply {
                     this.player = player
+                    useController = false
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 }
             },
